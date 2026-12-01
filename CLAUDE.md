@@ -243,6 +243,44 @@ misbehaves. It goes in `.env` (already in `.gitignore`).
 
 ---
 
+## Weekly maintenance
+
+Two independent pipelines run every Monday. **Each one works on its own copy of the
+corpus and they do not sync.** Which one stays is still undecided (see Open).
+
+**On the Mac — `tools/weekly-maintenance.sh`.** launchd job
+`com.financials.weekly-maintenance`, Mondays 06:30 local, installed with
+`tools/install-weekly-maintenance.sh`. Needs Docker Desktop and `SEC_USER_AGENT` in
+`.env`. Steps: db:up → migrate → harvest (`--refresh-stale --refresh-limit 30`) →
+performance → monitor → test:all. Writes to `.snapshots/weekly/`: `<date>.log`,
+`<date>.monitor.txt`, `latest.txt`, and `latest.env` with the exit code of every step
+(`skipped` = a previous step failed). A scheduled Cowork task reads `latest.env`
+around 08:30; its VM has no Docker and cannot reach EDGAR, so it only reads.
+
+**On GitHub — `.github/workflows/corpus-weekly.yml`.** Mondays 11:30 UTC, plus
+`workflow_dispatch`. Needs the repository secret `SEC_USER_AGENT` (Repository
+secrets, not Environment secrets). State between runs lives in the release
+`corpus-db`: `corpus.sql.gz` (pg_dump) and `health.json` (the monitor's previous
+snapshot). Each run restores both, runs the same steps, and uploads them again.
+
+- **Seeding.** Without a release the run starts from an EMPTY database and only
+  warns. `tools/publish-corpus-dump.sh` (on the Mac: Docker running, `gh auth login`)
+  publishes the local database and `out/health.json`, overwriting the release.
+  Seeded from the Mac on 2026-12-01.
+- **Reading a run without logging in.** The job and its steps are public:
+  `api.github.com/repos/<repo>/actions/jobs/<id>`, plus `/check-runs/<id>/annotations`
+  for warnings and the release's `health.json` for the numbers. Step logs require
+  authentication; the monitor output is in the run's Summary tab.
+- **`| tee` swallowed every exit code.** Steps without an explicit `shell:` run as
+  `bash -e {0}`, without `pipefail`, so `npm run db:monitor | tee monitor.log`
+  returns tee's 0. Monitor, harvest, performance and tests could never fail the run;
+  on 2026-12-01 it went green with two alerts printed. Fixed with
+  `defaults: run: shell: bash` on the job, which runs as `bash -eo pipefail`. Any new
+  step that pipes into `tee` relies on that default — see "A verification tool that
+  cannot fail is the defect it exists to catch".
+
+---
+
 ## Annex A traps that are documented nowhere else
 
 They all came from a number that did not add up. They are in `docs/cre-taxonomy.md`
@@ -337,3 +375,5 @@ Recent work, in order:
 - **The identities do not run automatically** after harvesting.
 - **BANK 2021-BNK31 to BNK35** do not report full NOI years.
 - `db/snapshot.ts` exists but its thresholds are invented. Do not trust it yet.
+- **Two weekly pipelines, two corpora.** The Mac (launchd) and GitHub Actions both
+  harvest every Monday on separate copies. Pick one; until then they will drift.
